@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 public enum SpotifyLocalClientError: LocalizedError {
     case executionFailed(String)
@@ -68,7 +68,10 @@ public final class SpotifyLocalClient: @unchecked Sendable {
     }
 
     private static func defaultScriptRunner() throws -> String {
-        try runAppleScript([
+        guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.spotify.client").isEmpty else {
+            return "NOT_RUNNING"
+        }
+        return try runAppleScript([
             "if application \"Spotify\" is running then",
             "tell application \"Spotify\"",
             "if player state is stopped then return \"STOPPED\"",

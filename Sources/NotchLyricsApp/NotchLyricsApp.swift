@@ -40,8 +40,5 @@ struct NotchLyricsApp: App {
         .onChange(of: model.track?.id) { _, _ in
             appDelegate.panelController?.refresh()
         }
-        .onChange(of: model.activeLineIndex) { _, _ in
-            appDelegate.panelController?.refresh()
-        }
     }
 }

@@ -15,7 +15,7 @@ public final class AppModel: ObservableObject {
     private let lyricsProvider: LyricsProviding
     private var pollTask: Task<Void, Never>?
     private var tickTask: Task<Void, Never>?
-    private var currentProgressMS = 0
+    private var sampledAt = ContinuousClock.now
     private var lastTrackID: String?
 
     public init(config: AppConfig) {
@@ -53,11 +53,7 @@ public final class AppModel: ObservableObject {
 
     public func signOut() {
         authManager.signOut()
-        track = nil
-        lyrics = nil
-        activeLineIndex = nil
-        currentProgressMS = 0
-        lastTrackID = nil
+        clearPlayback()
         statusText = "等待 Spotify 登录或本地 Spotify"
         stop()
         start()
@@ -69,13 +65,6 @@ public final class AppModel: ObservableObject {
             while !Task.isCancelled {
                 await refreshPlayback()
                 try? await Task.sleep(for: .seconds(3))
-            }
-        }
-
-        tickTask = Task {
-            while !Task.isCancelled {
-                updateProgressLocally()
-                try? await Task.sleep(for: .milliseconds(250))
             }
         }
     }
@@ -116,42 +105,48 @@ public final class AppModel: ObservableObject {
         do {
             let playback = try await resolvePlayback()
 
+            guard !Task.isCancelled else { return }
+            tickTask?.cancel()
+            if statusText != playback.statusText { statusText = playback.statusText }
+            if errorText != nil { errorText = nil }
             guard let current = playback.track else {
-                track = nil
-                lyrics = nil
-                activeLineIndex = nil
-                lastTrackID = nil
-                errorText = nil
-                statusText = playback.statusText
+                clearPlayback()
                 return
             }
 
-            track = current
-            currentProgressMS = current.progressMS
-            statusText = playback.statusText
-            updateActiveLine()
-
+            sampledAt = .now
+            if track != current { track = current }
             if lastTrackID != current.id {
                 lastTrackID = current.id
-                errorText = nil
-                do {
-                    lyrics = try await lyricsProvider.fetchLyrics(for: current)
-                } catch {
-                    lyrics = nil
-                    errorText = nil
+                lyrics = nil
+                if activeLineIndex != nil { activeLineIndex = nil }
+                let fetched = try? await lyricsProvider.fetchLyrics(for: current)
+                guard !Task.isCancelled, lastTrackID == current.id else {
+                    if Task.isCancelled, lastTrackID == current.id { lastTrackID = nil }
+                    return
                 }
-                updateActiveLine()
+                lyrics = fetched
             }
+            updateActiveLine()
         } catch {
-            track = nil
-            lyrics = nil
-            activeLineIndex = nil
-            errorText = userVisibleMessage(for: error, fallback: "读取 Spotify 播放状态失败")
-            statusText = "读取 Spotify 播放状态失败"
+            guard !Task.isCancelled else { return }
+            clearPlayback()
+            let message = userVisibleMessage(for: error, fallback: "读取 Spotify 播放状态失败")
+            if errorText != message { errorText = message }
+            if statusText != "读取 Spotify 播放状态失败" { statusText = "读取 Spotify 播放状态失败" }
         }
     }
 
+    private func clearPlayback() {
+        tickTask?.cancel()
+        lastTrackID = nil
+        if track != nil { track = nil }
+        if lyrics != nil { lyrics = nil }
+        if activeLineIndex != nil { activeLineIndex = nil }
+    }
+
     private func resolvePlayback() async throws -> PlaybackResolution {
+        guard authManager.isAuthenticated else { return try await resolveLocalPlayback() }
         do {
             if let current = try await spotifyClient.currentTrack() {
                 return PlaybackResolution(
@@ -193,22 +188,22 @@ public final class AppModel: ObservableObject {
         return false
     }
 
-    private func updateProgressLocally() {
-        guard let track else { return }
-        if track.isPlaying {
-            currentProgressMS = min(currentProgressMS + 250, track.durationMS)
-        }
-        updateActiveLine()
-    }
-
     private func updateActiveLine() {
-        guard let lyrics else {
-            activeLineIndex = nil
-            return
-        }
+        guard let track, let lyrics else { return }
+        // Anchor every boundary to the playback sample, including time spent fetching lyrics.
+        let origin = sampledAt - .milliseconds(track.progressMS)
+        let position = track.isPlaying ? origin.duration(to: .now) : .milliseconds(track.progressMS)
+        let index = lyrics.lines.lastIndex { .milliseconds($0.timestampMS) <= position }
+        if activeLineIndex != index { activeLineIndex = index }
 
-        let idx = lyrics.lines.lastIndex(where: { $0.timestampMS <= currentProgressMS })
-        activeLineIndex = idx
+        let next = (index ?? -1) + 1
+        guard track.isPlaying, next < lyrics.lines.count else { return }
+        let deadline = origin + .milliseconds(lyrics.lines[next].timestampMS)
+        tickTask = Task { [weak self] in
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard !Task.isCancelled else { return }
+            self?.updateActiveLine()
+        }
     }
 
     private func userVisibleMessage(for error: Error, fallback: String) -> String {

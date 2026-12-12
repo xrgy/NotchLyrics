@@ -398,24 +398,19 @@ private struct MusicPulseIcon: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 2) {
-            pulseBar(height: 7, delay: 0.0)
-            pulseBar(height: 11, delay: 0.12)
-            pulseBar(height: 8, delay: 0.24)
+            pulseBar(height: 7)
+            pulseBar(height: 11)
+            pulseBar(height: 8)
         }
         .frame(width: 18, height: 14, alignment: .center)
     }
 
-    private func pulseBar(height: CGFloat, delay: Double) -> some View {
+    private func pulseBar(height: CGFloat) -> some View {
         RoundedRectangle(cornerRadius: 2, style: .continuous)
             .fill(Color.white.opacity(isPlaying ? 0.82 : 0.42))
             .frame(width: 3, height: height)
             .scaleEffect(y: isPlaying ? 1.0 : 0.55, anchor: .center)
-            .animation(
-                isPlaying
-                    ? .easeInOut(duration: 0.55).repeatForever(autoreverses: true).delay(delay)
-                    : .easeOut(duration: 0.2),
-                value: isPlaying
-            )
+            .animation(.easeOut(duration: 0.2), value: isPlaying)
     }
 }
 
